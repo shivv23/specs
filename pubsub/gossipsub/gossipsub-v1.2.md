@@ -1,8 +1,8 @@
-# gossipsub v1.2: TODO
+# gossipsub v1.2: IDONTWANT Control Message
 
 | Lifecycle Stage | Maturity                  | Status | Latest Revision |
 |-----------------|---------------------------|--------|-----------------|
-| 1A              | Working Draft             | Active | r1, 2023-07-14  |
+| 1A              | Working Draft             | Active | r2, 2026-05-28  |
 
 Authors: [@Nashatyrev], [@Menduist]
 
@@ -18,89 +18,102 @@ See the [lifecycle document][lifecycle-spec] for context about maturity level an
 
 # Overview
 
-This document aims to provide a minimal extension to the [gossipsub
-v1.1](https://github.com/libp2p/specs/blob/master/pubsub/gossipsub/gossipsub-v1.1.md)
-protocol.
+This document defines a minimal extension to the [gossipsub v1.1](gossipsub-v1.1.md) protocol.
 
 The proposed extensions are backwards-compatible and aim to enhance the
 efficiency (minimize amplification/duplicates and decrease message latency) of
-the gossip mesh networks for larger messages. 
+the gossip mesh networks for larger messages.
 
-In more specific terms, a new control message is introduced: `IDONTWANT`. It's primarily 
-intended to notify mesh peers that the node already received a message and there is no 
-need to send its duplicate.
+A new control message is introduced: `IDONTWANT`. It is intended to notify mesh
+peers that the node already received a message, eliminating the need to send
+duplicates.
 
 # Specification
 
 ## Protocol Id
 
-Nodes that support this Gossipsub extension should additionally advertise the
+Nodes that support this gossipsub extension should additionally advertise the
 version number `1.2.0`. Gossipsub nodes can advertise their own protocol-id
-prefix, by default this is `meshsub` giving the default protocol id:
+prefix; by default this is `meshsub`, giving the default protocol id:
 - `/meshsub/1.2.0`
 
 ## Parameters
 
-This section lists the configuration parameters that needs to agreed on across clients to avoid 
- peer penalizations
+This section lists the configuration parameters that need to be agreed upon
+across clients to avoid peer penalization.
 
 | Parameter                | Description                                                      | Reasonable Default |
-|--------------------------|------------------------------------------------------------------|--------------|
-| `max_idontwant_messages` | The maximum number of `IDONTWANT` messages per heartbeat per peer | ???  |
-
+|--------------------------|------------------------------------------------------------------|--------------------|
+| `max_idontwant_messages` | The maximum number of `IDONTWANT` messages to accept per heartbeat per peer | 100              |
 
 ## IDONTWANT Message
 
-### Basic scenario
+### Basic Scenario
 
-When the peer receives the first message instance it immediately broadcasts 
-(not queue for later piggybacking) `IDONTWANT` with the `messageId` to all its mesh peers. 
-This could be performed prior to the message validation to further increase the effectiveness of the approach.    
+When a peer receives the first instance of a message it immediately broadcasts
+(not queued for later piggybacking) an `IDONTWANT` control message containing
+the `messageId` to all its mesh peers. This broadcast SHOULD be performed prior
+to message validation to maximize the effectiveness of the optimization.
 
-On the other side a node maintains per-peer `dont_send_message_ids` set. Upon receiving `IDONTWANT` from 
-a peer the `messageId` is added to the `dont_send_message_ids` set. 
-When later relaying the `messageId` message to the mesh the peers found in `dont_send_message_ids` MUST be skipped. 
+Upon receiving an `IDONTWANT` from a peer, the recipient adds the `messageId`
+to a per-peer `dont_send_message_ids` set. When later relaying the message
+identified by `messageId` to the mesh, peers found in `dont_send_message_ids`
+MUST be skipped in the fan-out.
 
-Old entries from `dont_send_message_ids` SHOULD be pruned during heartbeat processing. 
-The prune strategy is outside of the spec scope and can be decided by implementations.
+Old entries from `dont_send_message_ids` SHOULD be pruned during heartbeat
+processing. The pruning strategy is implementation-defined; a time-to-live
+equal to the message cache TTL is recommended.
 
-`IDONTWANT` message is supposed to be _optional_ for both receiver and sender. I.e. the sender MAY NOT utilize 
-this message. The receiver in turn MAY ignore `IDONTWANT`: sending a message after the corresponding `IDONTWANT` 
-should not be penalized.    
+The `IDONTWANT` message is OPTIONAL for both sender and receiver. A sender MAY
+choose not to emit `IDONTWANT`. A receiver MAY ignore `IDONTWANT`; sending a
+message after receiving a corresponding `IDONTWANT` MUST NOT be penalized.
 
-The `IDONTWANT` may have negative effect on small messages as it may increase the overall traffic and CPU load.
-Thus it is better to utilize `IDONTWANT` for messages of a larger size.
-The exact policy of `IDONTWANT` appliance is outside of the spec scope. Every implementation MAY choose whatever 
-is more appropriate for it. Possible options are either choose a message size threshold and broadcast `IDONTWANT`
-on per message basis when the size is exceeded or just use `IDONTWANT` for all messages on selected topics.
+The `IDONTWANT` mechanism may have a negative effect on small messages, as the
+overhead of broadcasting the control message may outweigh the bandwidth saved.
+Implementations SHOULD use `IDONTWANT` for messages above a configurable size
+threshold or on a per-topic basis.
 
-To prevent DoS the number of `IDONTWANT` control messages is limited to `max_idontwant_messages` per heartbeat  
+To prevent denial-of-service, the number of accepted `IDONTWANT` control
+messages MUST be capped at `max_idontwant_messages` per heartbeat per peer.
 
-### Cancelling `IWANT`
+### Cancelling IWANT
 
-If a node requested a message via `IWANT` and then occasionally receives the message from other peer it MAY 
-try to cancel its `IWANT` requests with the corresponding `IDONTWANT` message. It may work in cases when a
-peer delays/queues `IWANT` requests and the `IWANT` request SHOULD be removed from the queue if not processed yet
+If a node has requested a message via `IWANT` and subsequently receives the
+same message from another peer, it MAY cancel its pending `IWANT` request by
+sending an `IDONTWANT` to the peer from which it requested the message. This
+avoids redundant delivery when the requested peer has queued but not yet sent
+the message. Implementations that delay or queue `IWANT` processing SHOULD
+remove the corresponding `IWANT` entry from the queue upon receiving an
+`IDONTWANT` for that message ID.
+
+### IDONTWANT on First Publish
+
+As a further optimization of the basic scenario, when a node publishes a new
+message locally, it SHOULD immediately send `IDONTWANT` for that message's ID
+to all mesh peers before performing the flood-publish or mesh fan-out. This
+prevents mesh peers from forwarding the same message back to the originator,
+reducing redundant traffic in the mesh.
+
+This optimization is safe because the publishing node already possesses the
+full message and has no need to receive it from peers. The `IDONTWANT` is sent
+as part of the same heartbeat or publish cycle.
 
 ## Protobuf Extension
 
-The protobuf messages are identical to those specified in the [gossipsub v1.0.0
-specification](https://github.com/libp2p/specs/blob/master/pubsub/gossipsub/gossipsub-v1.0.md)
-with the following  control message modifications:
+The protobuf messages extend those specified in
+[gossipsub v1.0](gossipsub-v1.0.md) with the following additions:
 
 ```protobuf
-message RPC {
- // ... see definition in the gossipsub specification
-}
-
 message ControlMessage {
-    // messages from v1.0
+    // existing fields from v1.0 and v1.1
+    // ...
     repeated ControlIDontWant idontwant = 5;
 }
 
 message ControlIDontWant {
     repeated bytes messageIDs = 1;
 }
-
 ```
 
+For the full set of current protobuf definitions including v1.2 extensions,
+see [extensions/extensions.proto](extensions/extensions.proto).
